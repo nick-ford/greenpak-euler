@@ -25,22 +25,22 @@ def run_test() -> bool:
 
     # Hold reset (VIRT1=1, VIRT0=0)
     sim.set_virtual_inputs(0x40)
-    sim.step_clock("OSC2", half_cycles=4)
+    sim.step_clock("OSC1", half_cycles=4)
     assert sim.read_cnt0() == 0
-    assert sim.read_cnt2() == 255
+    assert sim.read_cnt2() == 0
     assert sim.get_signal("DFF3") == 0
 
     # Release reset and start (VIRT0=1, VIRT1=0)
     sim.set_virtual_inputs(0x80)
 
-    # Step up to 1,001,000 OSC2 cycles (~40 ms @ 25 MHz) until DFF3 (done) asserts
+    # Step up to 1,001,000 OSC1 cycles (~488 ms @ 2.048 MHz) until DFF3 (done) asserts
     cycles = 0
     done = 0
     max_cycles = 1_005_000
     batch = 5_000
     while cycles < max_cycles:
         for _ in range(batch):
-            sim.step_clock("OSC2", half_cycles=2)
+            sim.step_clock("OSC1", half_cycles=2)
             cycles += 1
             if sim.get_signal("DFF3"):
                 done = 1
@@ -50,19 +50,20 @@ def run_test() -> bool:
 
     assert done == 1, f"Timed out waiting for done after {cycles} cycles"
 
-    # Verify clock stays halted after done
+    # Let final half-cycle settle (OSC1 falls 1->0 when disabled) and verify clock stays halted
+    sim.step_clock("OSC1", half_cycles=4)
     cnt0_at_done = sim.read_cnt0()
     cnt2_at_done = sim.read_cnt2()
-    sim.step_clock("OSC2", half_cycles=200)
+    sim.step_clock("OSC1", half_cycles=200)
     assert sim.read_cnt0() == cnt0_at_done, "CNT0 changed after done!"
     assert sim.read_cnt2() == cnt2_at_done, "CNT2 changed after done!"
 
     low16 = cnt0_at_done
-    high8 = (255 - cnt2_at_done) & 0xFF
+    high8 = (256 - cnt2_at_done) & 0xFF
     answer = (high8 << 16) | low16
     expected = sum(n for n in range(1, 1000) if n % 3 == 0 or n % 5 == 0)
 
-    print(f"SLG46826V Simulation completed in {cycles:,} cycles ({cycles / 25e3:.2f} ms @ 25 MHz)")
+    print(f"SLG46826V Simulation completed in {cycles:,} cycles ({cycles / 2048.0:.2f} ms @ 2.048 MHz)")
     print(f"  CNT0 (0x7C..0x7D) = {low16} (0x{low16:04X})")
     print(f"  CNT2 (0x7E)       = {cnt2_at_done} -> high8 = {high8} (0x{high8:02X})")
     print(f"  24-bit Result     = {answer} (expected {expected})")

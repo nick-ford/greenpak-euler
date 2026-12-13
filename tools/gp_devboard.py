@@ -385,11 +385,17 @@ class SLG4DVKI2CAdapter(I2CInterface):
         self._scl = 1
         self._sda = 1
         self.board.select_adc(self.SDA_TP)
+        self._scl = -1
+        self._sda = -1
         self._drive(1, 1)
 
     def _drive(self, scl: int, sda: int) -> None:
-        self._scl = 1 if scl else 0
-        self._sda = 1 if sda else 0
+        nscl = 1 if scl else 0
+        nsda = 1 if sda else 0
+        if nscl == self._scl and nsda == self._sda:
+            return
+        self._scl = nscl
+        self._sda = nsda
         self.board.driver_configs[self.SCL_TP] = TP_PULLUP if self._scl else TP_GND
         self.board.driver_configs[self.SDA_TP] = TP_PULLUP if self._sda else TP_GND
         self.board.apply_io_config()
@@ -563,15 +569,16 @@ class SLG46826Programmer:
         if not self.i2c.write(self._addr(self.BLOCK_RAM), bytes([reg & 0xFF]) + data):
             raise IOError(f"Failed RAM write at 0x{reg:02X}")
 
-    def load_ram_image(self, image: bytes) -> None:
+    def load_ram_image(self, image: bytes, skip_zero: bool = True) -> None:
         """Load a 256-byte configuration into volatile RAM (Block 0b000) — zero NVM wear!
 
         Skips read-only live status/counter registers (0x74..0x79, 0x7B..0x7F),
         I2C reset/mask/protection bytes (0xC8..0xC9, 0xE0..0xFF) so I2C stays active.
+        When `skip_zero=True` (valid right after power-up from blank NVM), skips long runs
+        of 0x00 bytes to dramatically speed up bit-banged I2C loads.
         """
         if len(image) != 256:
             raise ValueError("Image must be 256 bytes")
-        # Write contiguous safe regions in 16-byte chunks
         safe_ranges = [
             (0x00, 0x74),  # Matrix outputs + IOs
             (0x7A, 0x7B),  # Virtual inputs initial state
@@ -579,11 +586,32 @@ class SLG46826Programmer:
             (0xCB, 0xCC),  # Pattern ID
         ]
         for start, end in safe_ranges:
+            if not skip_zero:
+                addr = start
+                while addr < end:
+                    chunk_end = min(end, addr + 16)
+                    self.write_ram(addr, image[addr:chunk_end])
+                    addr = chunk_end
+                continue
+            # Coalesce non-zero bytes separated by <= 2 zero bytes into compact sequential writes
             addr = start
             while addr < end:
-                chunk_end = min(end, addr + 16)
-                self.write_ram(addr, image[addr:chunk_end])
-                addr = chunk_end
+                while addr < end and image[addr] == 0:
+                    addr += 1
+                if addr >= end:
+                    break
+                run_end = addr + 1
+                while run_end < end and (run_end - addr) < 16:
+                    if image[run_end] != 0:
+                        run_end += 1
+                    elif run_end + 1 < end and image[run_end + 1] != 0 and (run_end + 2 - addr) <= 16:
+                        run_end += 2
+                    elif run_end + 2 < end and image[run_end + 2] != 0 and (run_end + 3 - addr) <= 16:
+                        run_end += 3
+                    else:
+                        break
+                self.write_ram(addr, image[addr:run_end])
+                addr = run_end
 
     def soft_reset(self) -> None:
         """Reload volatile RAM registers from NVM (register 0xC8 bit 1 = 1)."""

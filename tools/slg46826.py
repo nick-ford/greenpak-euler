@@ -888,8 +888,9 @@ class SLG46826Simulator:
             data = self.mem[spec.data_byte]
             pol = self._get_bit(spec.pol_bit)
             self.cnt8_cfg[idx] = (mode4, clk_sel, func, data, pol)
-            self.cnt_val[idx] = data
-            self.cnt_out[idx] = 0
+            # Verified on live SLG46826V-DIP silicon: 8-bit counters initialize/reset to 0 (OUT=1)
+            self.cnt_val[idx] = 0
+            self.cnt_out[idx] = 1
             self.cnt_prev_clk[idx] = 0
             self.cnt_prev_rst[idx] = 0
             if self._get_bit(spec.lut_dff_sel_bit):
@@ -1093,8 +1094,10 @@ class SLG46826Simulator:
                     elif clk_edge and not sig[cnt0_r_keep]:
                         cur = cnt_val[0]
                         if sig[cnt0_r_up]:
-                            if cur >= cnt0_data:
-                                new_cnt_val[0] = 0
+                            # Datasheet Fig. 48: in UP=1 mode, CNT0 counts up to 65535,
+                            # asserts COUNT_END on wrap, and reloads CNT0_Data (use data=0 for mod-65536!).
+                            if cur >= 0xFFFF:
+                                new_cnt_val[0] = cnt0_data
                                 new_cnt_out[0] = 1
                             else:
                                 new_cnt_val[0] = cur + 1
@@ -1134,9 +1137,10 @@ class SLG46826Simulator:
                         clk_edge = (hop == 0) and (clk_sel == osc_clk_code) and (osc_level == 1)
 
                     if rst_trig:
-                        if new_cnt_val[idx] != data or new_cnt_out[idx] != 0:
-                            new_cnt_val[idx] = data
-                            new_cnt_out[idx] = 0
+                        # Verified on live SLG46826V-DIP silicon: cnt_high resets Q=0, OUT=1
+                        if new_cnt_val[idx] != 0 or new_cnt_out[idx] != 1:
+                            new_cnt_val[idx] = 0
+                            new_cnt_out[idx] = 1
                             any_seq = True
                     elif clk_edge:
                         cur = cnt_val[idx]

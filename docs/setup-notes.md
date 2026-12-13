@@ -34,3 +34,16 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
 Then verify with `./scripts/gp.sh check && ./scripts/gp.sh probe`.
+
+## 5. Verified Live Silicon Bring-Up Findings (`2026-12-13`)
+- **USB Mode Switch**: `SLG4DVKINTRO` switched cleanly from `0f0f:8006` (Reset Mode) → `0f0f:0006` (Active Mode) on `/dev/hidraw3`.
+- **Rail & I²C Probe**: `VDD1 = 3.3 V`, `VDD2 (TP14) = 3.153 V`, `SCL (TP8) = 3.153 V`, `SDA (TP9) = 3.153 V`. I²C scan detected `SLG46826V-DIP` at control code `0b0001` (`0xCA = 0x01`, `0xF9 Silicon ID = 0x02`).
+- **Bit-Banged HID I²C Performance**: `CONFIG_IO` (`0x04`) takes `~18.45 ms/call`, `READ_ADC` (`0x47`) takes `~5.90 ms/call`. Coalescing non-zero RAM runs (`skip_zero=True`) loads `designs/starter` in `~45 s` and `euler-001` in `~65 s` with **zero NVM wear**.
+- **Verified Silicon Quirks Captured in `SLG46826Simulator`**:
+  1. `CNT0` in `UP = 1` mode reloads `CNT0_Data` on wrap past `65535` (Datasheet Fig. 48) — always set `data = 0` for modulo-65536 UP counting.
+  2. 8-bit counters (`CNT1..7`) in `cnt_high` mode reset to `Q = 0` (`OUT = 1`), then load `DATA` on their first clock edge and fire every `DATA + 1` clocks.
+  3. Adjacent `CNT_END` chaining (`CNT4 → CNT5`, `CNT6 → CNT7`) is completely glitch-free on silicon, whereas `EXT_CLK` chaining (`CNT1 → CNT5`) can produce a ~5 ns overlap glitch when ANDed with the driving counter output.
+  4. Hardware-gated oscillators (`OSC1_EN`) emit 1 shutdown edge after `enable` deasserts — latch `done` with a synchronous sticky feedback loop (`done | done_trig`) + `CNT0_KEEP = done`.
+- **Verified End-to-End Hardware Runs**:
+  - `designs/starter`: **PASS** (`after_reset = 0`, `CNT0 = 3869` @ `2.048 kHz`, `paused = 3869`).
+  - `project-euler/001-multiples-of-3-or-5`: **PASS** (`CNT0 = 0x8ED0` [`36560`], `CNT2 = 0xFD` [`253` → `high8 = 3`] → **`233168`** in `999,001` cycles / `487.8 ms` @ `2.048 MHz`, matching simulation bit-for-bit).

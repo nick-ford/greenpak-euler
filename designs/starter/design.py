@@ -23,9 +23,9 @@ def build_design() -> SLG46826Design:
     # LUT2_0: gated clock = OSC0_OUT & I2C_VIRT0
     d.config_lut2(0, "OSC0_OUT", "I2C_VIRT0", lambda a, b: a & b, desc="gated_clk = OSC0 & VIRT0")
 
-    # CNT0 (16-bit UP counter, I2C readable at 0x7C..0x7D): counts gated_clk, reset when VIRT1=1
+    # CNT0 (16-bit UP counter, I2C readable at 0x7C..0x7D): data=0 reloads to 0 on 65535->0 wrap (Fig. 48)
     d.config_cnt0_fsm(
-        data=0xFFFF,
+        data=0,
         clk_src="EXT",
         ext_clk="LUT2_0",
         dly_in="I2C_VIRT1",
