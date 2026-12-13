@@ -593,6 +593,7 @@ class SLG46826Design:
         """Configure MF0 as Single 16-bit CNT0 / FSM0 (I2C-readable at 0x7C..0x7D)."""
         if not (0 <= data <= 0xFFFF):
             raise ValueError("CNT0 data must be 0..65535")
+        self._claim("MF0", "CNT0")
         # Single CNT/DLY mode code = 0000001 on bits [1286,1285,1282,1284,1283,1281,1280]
         # -> bit 1280 = 1, others = 0.
         self.mem[0xA0] = (0x01) | ((1 if set_to_data else 0) << 7)
@@ -615,6 +616,7 @@ class SLG46826Design:
 
     def config_lut4_0(self, in0: str, in1: str, in2: str, in3: str, fn: Callable[[int, int, int, int], int], desc: str = "") -> str:
         """Configure MF0 as Single 4-bit LUT0."""
+        self._claim("MF0", "LUT4_0")
         self.mem[0xA0] = 0x00
         tt = lut_truth_table(4, fn)
         self.mem[0xA1] = tt & 0xFF
@@ -714,6 +716,7 @@ class SLG46826Design:
     def config_mf8_lut3(self, idx: int, in0: str, in1: str, in2: str, fn: Callable[[int, int, int], int], desc: str = "") -> str:
         """Configure MF1..MF7 as Single 3-bit LUT (LUT3_7..LUT3_13)."""
         spec = MF8_SPECS[idx]
+        self._claim(f"MF{idx}", spec.lut_name)
         self._set_mf8_mode(idx, 0, 0b0000)
         tt = lut_truth_table(3, fn)
         self.mem[spec.lut_byte] = tt & 0xFF

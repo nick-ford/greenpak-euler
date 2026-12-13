@@ -40,7 +40,7 @@ source ./env.sh
 - `tools/` — Native ARM64 SLG46826V compiler, bitstream simulator, `SLG4DVKADV` USB-HID/I²C driver, and CLI
 - `scripts/gp.sh` — Workspace runner supporting `PROJECT=<dir>` for isolated subprojects
 - `designs/starter/` — Starter smoke-test design (`OSC0` 2.048 kHz + 16-bit I²C `CNT0` + `IO6` LED blinky)
-- `project-euler/` — Per-problem autonomous SLG46826V hardware solvers (starting with [001-multiples-of-3-or-5](./project-euler/001-multiples-of-3-or-5/))
+- `project-euler/` — Per-problem autonomous SLG46826V hardware solvers ([001](./project-euler/001-multiples-of-3-or-5/), [005](./project-euler/005-smallest-multiple/), and [006](./project-euler/006-sum-square-difference/) verified live on silicon, plus the [001–010 Silicon Feasibility Matrix](./project-euler/README.md))
 - `docs/` — Setup notes (`docs/setup-notes.md`) and SLG46826V architecture reference (`docs/slg46826-architecture.md`)
 - `.agents/skills/` — Antigravity workspace skills for SLG46826V hardware design and bring-up
 
