@@ -472,8 +472,14 @@ class SLG46826Design:
         matrix_div: int = 1,
         matrix_out: bool = True,
         enable_src: Optional[str] = None,
+        matrix_pd: bool = False,
     ) -> None:
-        """Configure OSC0 (2.048 kHz), OSC1 (2.048 MHz), or OSC2 (25 MHz)."""
+        """Configure OSC0 (2.048 kHz), OSC1 (2.048 MHz), or OSC2 (25 MHz).
+
+        When `matrix_pd=True`, bit[1]=0 selects Matrix Power-Down mode (Datasheet Table 59):
+        `enable_src` acts as active-high Force Power-Down (1=STOP oscillator even when counters
+        use it; 0=run according to `always_on`/auto-on).
+        """
         osc = osc.upper()
         reg_map = {"OSC1": (0x80, 1050, "OSC1_EN"), "OSC2": (0x81, 1051, "OSC2_EN"), "OSC0": (0x82, 1049, "OSC0_EN")}
         if osc not in reg_map:
@@ -481,13 +487,15 @@ class SLG46826Design:
         addr, out_en_bit, en_dest = reg_map[osc]
         val = (1 if always_on else 0)
         if enable_src is not None:
-            val |= 1 << 1  # matrix on select
+            if not matrix_pd:
+                val |= 1 << 1  # bit[1]=1: matrix force-on select
             self.connect(en_dest, enable_src)
         val |= (OSC_POST_DIV[post_div] & 0x3) << 3
         val |= (OSC_MATRIX_DIV[matrix_div] & 0x7) << 5
         self.mem[addr] = val
         self.set_bit(out_en_bit, 1 if matrix_out else 0)
-        self.used_resources[osc] = f"post=/{post_div} mat=/{matrix_div} always_on={always_on}"
+        mode_s = "matrix_pd" if matrix_pd else f"always_on={always_on}"
+        self.used_resources[osc] = f"post=/{post_div} mat=/{matrix_div} {mode_s}"
 
     # ---- Combination 2-bit LUT / DFF0..2 ----
     def config_lut2(self, idx: int, in0: str, in1: str, fn: Callable[[int, int], int], desc: str = "") -> str:
@@ -754,6 +762,84 @@ class SLG46826Design:
         self.used_resources[spec.dff_name] = desc or f"DFF(clk={clk}, d={d})"
         return spec.dff_name
 
+    # ---- Programmable Pattern Generator (COMBO2_3) ----
+    def config_pgen(
+        self,
+        pattern: int,
+        size: int,
+        clk: str,
+        nrst: str = "VDD",
+        desc: str = "",
+    ) -> str:
+        """Configure COMBO2_3 as 2..16-bit Programmable Pattern Generator (Datasheet Fig. 18-19)."""
+        if not (2 <= size <= 16):
+            raise ValueError(f"PGen size must be 2..16, got {size}")
+        self._claim("COMBO2_3", "PGEN")
+        self.set_bit(1235, 1)  # Select PGen over 2-bit LUT3
+        self.set_bits(1164, 4, (size - 1) & 0xF)
+        self.mem[0x92] = pattern & 0xFF
+        self.mem[0x93] = (pattern >> 8) & 0xFF
+        self.connect("PGEN_CLK", clk)
+        self.connect("PGEN_NRST", nrst)
+        self.used_resources["PGEN"] = desc or f"PGen(size={size}, pat=0x{pattern:04X})"
+        return "PGEN"
+
+    # ---- 3-bit Ripple Counter (COMBO3_6) ----
+    def config_ripp_cnt(
+        self,
+        sv: int,
+        ev: int,
+        clk: str,
+        nset: str = "VDD",
+        up: str = "VDD",
+        ranged: bool = False,
+        desc: str = "",
+    ) -> Tuple[str, str, str]:
+        """Configure COMBO3_6 as 3-bit Ripple Counter (Datasheet Section 7.4, Fig. 28-29)."""
+        if not (0 <= sv <= 7 and 0 <= ev <= 7):
+            raise ValueError(f"Ripple Counter SV/EV must be 0..7, got sv={sv}, ev={ev}")
+        self._claim("COMBO3_6", "RIPP_CNT")
+        self.set_bit(1257, 1)  # Select Pipe Delay / Ripple Counter over 3-bit LUT6
+        self.set_bit(1258, 1)  # Select Ripple Counter over Pipe Delay
+        self.mem[0x9C] = (sv & 7) | ((ev & 7) << 3) | ((1 if ranged else 0) << 6)
+        self.connect("RIPP_UP", up)
+        self.connect("RIPP_STB", nset)
+        self.connect("RIPP_CLK", clk)
+        self.used_resources["RIPP_CNT"] = desc or f"RippCnt(sv={sv}, ev={ev}, {'ranged' if ranged else 'full'})"
+        return "RIPP_OUT0", "RIPP_OUT1", "RIPP_OUT2"
+
+    # ---- Programmable Delay / Edge Detector (Standalone Macrocell) ----
+    def config_prog_dly(
+        self,
+        src: str,
+        mode: str = "both_delay",
+        delay_ns: int = 125,
+        desc: str = "",
+    ) -> str:
+        """Configure standalone Programmable Delay / Edge Detector (Datasheet Section 10)."""
+        mode_map = {"rise": 0b00, "fall": 0b01, "both": 0b10, "both_delay": 0b11}
+        dly_map = {125: 0b00, 250: 0b01, 375: 0b10, 500: 0b11}
+        if mode not in mode_map:
+            raise ValueError(f"Unknown prog_dly mode {mode}")
+        if delay_ns not in dly_map:
+            raise ValueError(f"delay_ns must be one of {list(dly_map)}")
+        self._claim("PROG_DLY", "PROG_DLY")
+        self.set_bits(1259, 2, mode_map[mode])
+        self.set_bits(1261, 2, dly_map[delay_ns])
+        self.connect("PROG_DLY_IN", src)
+        self.used_resources["PROG_DLY"] = desc or f"ProgDly({mode}, {delay_ns}ns, in={src})"
+        return "PROG_DLY_OUT"
+
+    # ---- Deglitch Filter / Edge Detector (Standalone Macrocell) ----
+    def config_filter(self, src: str, invert: bool = False, desc: str = "") -> str:
+        """Configure standalone Deglitch Filter (~52 ns spike rejection @ 3.3 V, Datasheet Section 11)."""
+        self._claim("FILTER", "FILTER")
+        self.set_bit(1243, 0)  # 0: Deglitch Filter, 1: Edge Detector
+        self.set_bit(1244, 1 if invert else 0)
+        self.connect("FILTER_IN", src)
+        self.used_resources["FILTER"] = desc or f"DeglitchFilter(in={src})"
+        return "FILTER_OUT"
+
     # ---- Compilation & Reporting ----
     def to_bytes(self) -> bytes:
         return bytes(self.mem)
@@ -805,6 +891,7 @@ class SLG46826Simulator:
         self.cnt_out: Dict[int, int] = {}
         self.cnt_prev_clk: Dict[int, int] = {}
         self.cnt_prev_rst: Dict[int, int] = {}
+        self.osc2_rise_count = 0
         self.tick_count = 0
 
         # Decode matrix routes (96 6-bit fields)
@@ -823,7 +910,10 @@ class SLG46826Simulator:
         self._dff3_list: List[Tuple[int, int, int, int, int, int, int]] = []
         self._active_cnt8: List[Tuple[int, int, int, int, int, int, int, int]] = []
 
-        # Combo 2-bit LUT / DFF0..2
+        # Combo 2-bit LUT / DFF0..2 / PGen
+        self._pgen_cfg: Optional[Tuple[int, int, int, int]] = None  # (pattern, size_m1, r_clk, r_nrst)
+        self.pgen_idx = 0
+        self.pgen_prev_clk = 0
         for idx, spec in COMBO_LUT2_SPECS.items():
             if self._get_bit(spec["sel_bit"]):
                 if idx <= 2:
@@ -833,6 +923,12 @@ class SLG46826Simulator:
                     self.dff_q[idx] = init
                     self.dff_prev_clk[idx] = 0
                     self._dff2_list.append((idx, spec["mi"], mr[spec["in0"]], mr[spec["in1"]], inv))
+                elif idx == 3:
+                    size_m1 = self._get_bits(1164, 4)
+                    pat = self.mem[0x92] | (self.mem[0x93] << 8)
+                    self._pgen_cfg = (pat, size_m1, mr[2], mr[3])
+                    self.pgen_idx = 0
+                    self.pgen_prev_clk = 0
             else:
                 tt = self._get_bits(spec["val_bits"][1], 4)
                 if tt != 0 or mr[spec["in0"]] or mr[spec["in1"]]:
@@ -854,11 +950,34 @@ class SLG46826Simulator:
                 if tt != 0 or mr[spec["in0"]] or mr[spec["in1"]] or mr[spec["in2"]]:
                     self._lut3_list.append((spec["mi"], tt, mr[spec["in0"]], mr[spec["in1"]], mr[spec["in2"]]))
 
-        # Combo 3-bit LUT6 (Pipe/Ripp macrocell)
+        # Combo 3-bit LUT6 / Pipe Delay / Ripple Counter
+        self._ripp_cfg: Optional[Tuple[int, int, int, int, int, int]] = None  # (sv, ev, ranged, r_up, r_nset, r_clk)
+        self.ripp_val = 0
+        self.ripp_prev_clk = 0
         if not self._get_bit(1257):
             tt = self.mem[0x9C]
             if tt != 0 or mr[26] or mr[27] or mr[28]:
                 self._lut3_list.append((24, tt, mr[26], mr[27], mr[28]))
+        elif self._get_bit(1258):
+            b = self.mem[0x9C]
+            sv = b & 7
+            ev = (b >> 3) & 7
+            ranged = (b >> 6) & 1
+            self._ripp_cfg = (sv, ev, ranged, mr[26], mr[27], mr[28])
+            self.ripp_val = sv
+            self.ripp_prev_clk = 0
+
+        # Standalone Programmable Delay / Edge Detector (MI 28, MO 56)
+        self._prog_dly_cfg: Optional[Tuple[int, int]] = None  # (mode, r_in)
+        self.prog_dly_out = 0
+        if mr[56] != 0:
+            self._prog_dly_cfg = (self._get_bits(1259, 2), mr[56])
+            self.prog_dly_out = 0
+
+        # Standalone Deglitch Filter (MI 27, MO 55)
+        self._filter_cfg: Optional[Tuple[int, int]] = None  # (invert, r_in)
+        if mr[55] != 0 and not self._get_bit(1243):
+            self._filter_cfg = (self._get_bit(1244), mr[55])
 
         # MF0 (16-bit CNT0 / 4-bit LUT0)
         if (self.mem[0xA0] & 0x7F) == 0x00:
@@ -969,7 +1088,7 @@ class SLG46826Simulator:
         cnt_out = self.cnt_out
         dff_q = self.dff_q
 
-        # Update registered outputs (counters + DFFs)
+        # Update registered outputs (counters + DFFs + PGen + Ripple Counter + ProgDly)
         sig[47] = cnt_out[0] ^ self.cnt0_pol
         for idx, mi, _, _, _, pol, _, _ in self._active_cnt8:
             sig[mi] = cnt_out[idx] ^ pol
@@ -977,6 +1096,15 @@ class SLG46826Simulator:
             sig[mi] = dff_q[dff_id] ^ inv
         for dff_id, mi, _, _, _, _, inv in self._dff3_list:
             sig[mi] = dff_q[dff_id] ^ inv
+        if self._pgen_cfg is not None:
+            sig[17] = (self._pgen_cfg[0] >> self.pgen_idx) & 1
+        if self._ripp_cfg is not None:
+            rv = self.ripp_val
+            sig[24] = rv & 1
+            sig[25] = (rv >> 1) & 1
+            sig[26] = (rv >> 2) & 1
+        if self._prog_dly_cfg is not None:
+            sig[28] = self.prog_dly_out
 
         lut2 = self._lut2_list
         lut3 = self._lut3_list
@@ -1007,6 +1135,12 @@ class SLG46826Simulator:
                 if sig[mi] != v:
                     sig[mi] = v
                     changed = True
+            if self._filter_cfg is not None:
+                f_inv, r_fin = self._filter_cfg
+                v = sig[r_fin] ^ f_inv
+                if sig[27] != v:
+                    sig[27] = v
+                    changed = True
             if not changed:
                 break
 
@@ -1033,17 +1167,26 @@ class SLG46826Simulator:
         eval_comb = self._eval_combinational
 
         for _ in range(half_cycles):
-            if always_on or (mat_on and sig[en_src]):
+            # Datasheet Table 59: bit[1]=1 -> matrix force-on (en_src=1 forces on);
+            # bit[1]=0 -> matrix power-down (en_src=1 forces OFF, en_src=0 runs if always_on/auto).
+            if mat_on:
+                osc_running = always_on or bool(sig[en_src])
+            else:
+                osc_running = (not sig[en_src]) if en_src != 0 else always_on
+            if osc_running:
                 osc_level = sig[osc_mi] ^ 1
                 sig[osc_mi] = osc_level
+                if osc_clk_code == 0b0000 and osc_level == 1:
+                    self.osc2_rise_count += 1
             else:
                 osc_level = 0
                 sig[osc_mi] = 0
+            osc2_div4_edge = (osc_clk_code == 0b0000) and (osc_level == 1) and ((self.osc2_rise_count & 3) == 0)
             self.tick_count += 1
             eval_comb()
 
-            # Propagate synchronous + cascaded sequential updates (up to 4 cascade hops per edge)
-            for hop in range(4):
+            # Propagate synchronous + cascaded sequential updates (up to 8 cascade hops per edge)
+            for hop in range(8):
                 any_seq = False
                 new_dff_q = dff_q.copy()
                 for dff_id, _, r_clk, r_d, _ in dff2_list:
@@ -1136,6 +1279,8 @@ class SLG46826Simulator:
                         p_out = cnt_out[idx - 1]
                         clk_edge = cnt_prev_clk[idx] == 0 and p_out == 1
                         cnt_prev_clk[idx] = p_out
+                    elif clk_sel == 0b0001:
+                        clk_edge = (hop == 0) and osc2_div4_edge
                     else:
                         clk_edge = (hop == 0) and (clk_sel == osc_clk_code) and (osc_level == 1)
 
@@ -1156,12 +1301,62 @@ class SLG46826Simulator:
                             new_cnt_out[idx] = 1 if nv == 0 else 0
                         any_seq = True
 
+                new_pgen_idx = self.pgen_idx
+                if self._pgen_cfg is not None:
+                    _, size_m1, r_pclk, r_pnrst = self._pgen_cfg
+                    pclk = sig[r_pclk]
+                    if sig[r_pnrst] == 0:
+                        if new_pgen_idx != 0:
+                            new_pgen_idx = 0
+                            any_seq = True
+                    elif self.pgen_prev_clk == 0 and pclk == 1:
+                        new_pgen_idx = size_m1 if self.pgen_idx == 0 else self.pgen_idx - 1
+                        any_seq = True
+                    self.pgen_prev_clk = pclk
+
+                new_ripp_val = self.ripp_val
+                if self._ripp_cfg is not None:
+                    sv, ev, ranged, r_up, r_nset, r_rclk = self._ripp_cfg
+                    rclk = sig[r_rclk]
+                    if sig[r_nset] == 0:
+                        if new_ripp_val != sv:
+                            new_ripp_val = sv
+                            any_seq = True
+                    elif self.ripp_prev_clk == 0 and rclk == 1:
+                        cur = self.ripp_val
+                        if sig[r_up]:
+                            if cur == ev:
+                                new_ripp_val = sv if ranged else 0
+                            else:
+                                new_ripp_val = (cur + 1) & 7
+                        else:
+                            if cur == ev:
+                                new_ripp_val = sv if ranged else 7
+                            elif not ranged and cur == 0:
+                                new_ripp_val = ev
+                            else:
+                                new_ripp_val = (cur - 1) & 7
+                        any_seq = True
+                    self.ripp_prev_clk = rclk
+
+                new_prog_dly_out = self.prog_dly_out
+                if self._prog_dly_cfg is not None:
+                    pd_mode, r_pd_in = self._prog_dly_cfg
+                    if pd_mode == 0b11:  # Both Edge Delay (propagates 1 hop after input)
+                        in_v = sig[r_pd_in]
+                        if new_prog_dly_out != in_v:
+                            new_prog_dly_out = in_v
+                            any_seq = True
+
                 dff_q.clear()
                 dff_q.update(new_dff_q)
                 cnt_val.clear()
                 cnt_val.update(new_cnt_val)
                 cnt_out.clear()
                 cnt_out.update(new_cnt_out)
+                self.pgen_idx = new_pgen_idx
+                self.ripp_val = new_ripp_val
+                self.prog_dly_out = new_prog_dly_out
                 eval_comb()
                 if not any_seq:
                     break
